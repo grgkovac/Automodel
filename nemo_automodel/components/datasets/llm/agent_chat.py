@@ -67,6 +67,7 @@ if TYPE_CHECKING:
 from nemo_automodel.components.datasets.lazy_mapped_dataset import LazyMappedDataset
 from nemo_automodel.components.datasets.llm.formatting_utils import (
     _add_pad_token,
+    _resolve_chat_template,
     _tokenized_chat_length,
     format_chat_template,
 )
@@ -224,6 +225,23 @@ def _convert_messages(
                 reasoning = _reasoning_content(messages[i])
                 if reasoning is not None:
                     msg["reasoning_content"] = reasoning
+                # Preserve tool_calls from OpenAI-format assistant messages
+                openai_tool_calls = messages[i].get("tool_calls")
+                if openai_tool_calls:
+                    normalized = []
+                    for _call in openai_tool_calls:
+                        _fn = _call.get("function", {})
+                        _args = _fn.get("arguments", {})
+                        if isinstance(_args, str):
+                            _args = json.loads(_args) if _args else {}
+                        normalized.append(
+                            {
+                                "id": _call.get("id"),
+                                "type": _call.get("type", "function"),
+                                "function": {"name": _fn.get("name"), "arguments": _args},
+                            }
+                        )
+                    msg["tool_calls"] = normalized
             out.append(msg)
             i += 1
 
@@ -570,6 +588,7 @@ def make_agent_chat_dataset(
     train_on_last_turn_only: bool = False,
     drop_history_reasoning_content: bool = False,
     truncate_history: bool = False,
+    chat_template: Optional[str] = None,
 ) -> LazyMappedDataset:
     """Load a multi-turn function-calling SFT dataset.
 
@@ -609,6 +628,10 @@ def make_agent_chat_dataset(
             ``seq_length``. Unlike token-level ``truncation``, which clips from
             the tokenizer side and usually drops the final assistant answer,
             this preserves the supervised target. Defaults to False.
+        chat_template: Optional Jinja template string or path to a ``.jinja``/
+            ``.jinja2`` file overriding ``tokenizer.chat_template``. A JSON file
+            with a ``"chat_template"`` key is also accepted. When ``None`` the
+            tokenizer's built-in template is used unchanged.
 
     Returns:
         A ``LazyMappedDataset`` yielding dicts with ``input_ids``, ``labels``
@@ -616,6 +639,9 @@ def make_agent_chat_dataset(
     """
     if (dataset_name is None) == (path is None):
         raise ValueError("Exactly one of `dataset_name` or `path` must be provided")
+
+    if chat_template is not None:
+        tokenizer.chat_template = _resolve_chat_template(chat_template)
 
     # ``seq_length`` is forwarded to ``apply_chat_template(max_length=...)``, which
     # the tokenizer only honors when truncation is enabled (to cap the length) or
